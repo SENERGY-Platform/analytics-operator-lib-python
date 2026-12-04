@@ -18,6 +18,7 @@ import os
 
 from .baggage import *
 from .config import *
+from .correction import *
 from .declaration import *
 from .logger import *
 from .model import *
@@ -149,3 +150,43 @@ def create_filter_handler(input_topics, pipeline_id, selectors):
             print(f"added filter: {msg_filter} for filterValue: {input_topic.filterValue}")
     
     return filter_handler
+
+
+def previous_path(source: str):
+    """
+    The path of a value inside a correction's `previous`, given the path of the same value in a normal
+    message: `value.x` of a device message and `analytics.x` of an operator message both become
+    `correction.previous.x`. None for a path that is neither.
+    """
+    for root in ("value", "analytics"):
+        if source == root:
+            return "correction.previous"
+        if source.startswith(root + "."):
+            return "correction.previous" + source[len(root):]
+    return None
+
+
+def create_previous_filter_handler(input_topics, pipeline_id, selectors):
+    """
+    Like create_filter_handler, but every filter reads from the `previous` of a correction. A filter has
+    the id of its counterpart in the normal handler, so a result of one is matched to a result of the
+    other by the filter id. A filter whose paths do not all lead into a message's value gets none.
+    """
+    handler = mf_lib.FilterHandler()
+    for input_topic_tmp in input_topics:
+        for filter_value in input_topic_tmp.filterValue.split(','):
+            input_topic = deepcopy(input_topic_tmp)
+            input_topic.filterValue = filter_value
+            msg_filter = gen_filter(input_topic=input_topic, selectors=selectors, pipeline_id=pipeline_id)
+            mappings = {}
+            for key, source in msg_filter["mappings"].items():
+                path = previous_path(source)
+                if path is None:
+                    mappings = None
+                    break
+                mappings[key] = path
+            if not mappings:
+                continue
+            msg_filter["mappings"] = mappings
+            handler.add_filter(msg_filter)
+    return handler

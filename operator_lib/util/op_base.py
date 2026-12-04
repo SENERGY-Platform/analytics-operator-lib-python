@@ -21,6 +21,7 @@ from .model import Config, InputTopic, Selector
 from .declaration import ImportFilter, Outputs, is_declaration
 from .helpers import import_filter
 from .helpers.import_filter import ResolvedImportFilter
+from .correction import DELETE, Correction, CorrectionResult, is_correction, correction_time
 from . import clock
 import confluent_kafka
 import mf_lib
@@ -71,6 +72,7 @@ class OperatorBase:
         setattr(obj, f"_{OperatorBase.__name__}__kafka_consumer", None)
         setattr(obj, f"_{OperatorBase.__name__}__kafka_producer", None)
         setattr(obj, f"_{OperatorBase.__name__}__filter_handler", None)
+        setattr(obj, f"_{OperatorBase.__name__}__previous_filter_handler", None)
         setattr(obj, f"_{OperatorBase.__name__}__output_topic", None)
         setattr(obj, f"_{OperatorBase.__name__}__pipeline_id", None)
         setattr(obj, f"_{OperatorBase.__name__}__operator_id", None)
@@ -138,6 +140,130 @@ class OperatorBase:
         value_filter = import_filter.filter_for_message(topic, message.get("import_id"))
         return value_filter is None or import_filter.passes(value_filter, message)
 
+    def __previous_by_filter_id(self, message) -> typing.Dict[str, typing.Any]:
+        # The data of a correction's `previous`, read with the same selectors as the data of the new value.
+        previous = dict()
+        raw = message["correction"].get("previous") if isinstance(message["correction"], dict) else None
+        if raw is None or self.__previous_filter_handler is None:
+            return previous
+        try:
+            for result in self.__previous_filter_handler.get_results(message=message):
+                if result.ex:
+                    logger.warning(f"previous of a correction could not be read: {result.ex}")
+                    continue
+                for f_id in result.filter_ids:
+                    previous[f_id] = result.data
+        except mf_lib.exceptions.NoFilterError:
+            pass
+        except mf_lib.exceptions.MessageIdentificationError as ex:
+            logger.error(ex)
+        return previous
+
+    def __call_correct(self, message, device_id, timestamp: datetime.datetime) -> typing.List[typing.Tuple[datetime.datetime, typing.Any, typing.Optional[typing.Dict], typing.Optional[str]]]:
+        """
+        Calls correct() for every filter the message matches. `timestamp` is the time T the correction
+        refers to. Returns (time, value or DELETE, previous output, source) per correction to produce.
+        """
+        raw = message["correction"]
+        if not isinstance(raw, dict):
+            raw = dict()
+        source = raw.get("source")
+        if not isinstance(source, str):
+            source = None
+        value_key = "analytics" if "analytics" in message or "operator_id" in message else "value"
+        deletion = message.get(value_key) is None
+        extract_from = message
+        if deletion:
+            # Nothing to read from a deleted value; the filters are still matched, with empty data.
+            extract_from = dict(message)
+            extract_from[value_key] = dict()
+        previous_by_id = self.__previous_by_filter_id(message)
+        outputs = list()
+        try:
+            for result in self.__filter_handler.get_results(message=extract_from, data_ignore_missing_keys=deletion):
+                if result.ex:
+                    logger.error(f"correction could not be read: {result.ex}")
+                    continue
+                for f_id in result.filter_ids:
+                    correction = Correction(previous=previous_by_id.get(f_id), source=source, deletion=deletion)
+                    try:
+                        ret = self.correct(
+                            selector=self.__filter_handler.get_filter_args(id=f_id)["selector"],
+                            data=None if deletion else result.data,
+                            device_id=device_id,
+                            timestamp=timestamp,
+                            correction=correction,
+                        )
+                    except Exception as ex:
+                        # A faulty correction handler must not stop the operator's regular work.
+                        logger.exception(ex)
+                        continue
+                    for out_time, out_value, out_previous in self.__normalize_correction_result(ret, timestamp):
+                        outputs.append((out_time, out_value, out_previous, source))
+        except mf_lib.exceptions.NoFilterError:
+            pass
+        except mf_lib.exceptions.MessageIdentificationError as ex:
+            logger.error(ex)
+        return outputs
+
+    def __normalize_correction_result(self, ret, default_time: datetime.datetime):
+        time = None
+        body = ret
+        if isinstance(ret, tuple) and len(ret) == 2 and (isinstance(ret[0], datetime.datetime) or ret[0] is None):
+            time, body = ret
+        if body is None:
+            return
+        for item in (body if isinstance(body, list) else [body]):
+            previous = None
+            item_time = time
+            if isinstance(item, CorrectionResult):
+                item_time = item.time if item.time is not None else time
+                previous = item.previous
+                item = item.value
+            if item is None:
+                continue
+            if item is not DELETE:
+                self.__warn_undeclared_outputs(item)
+            yield (item_time if item_time is not None else default_time), item, previous
+
+    def __route_correction(self, message, timestamp: datetime.datetime):
+        time = correction_time(message, timestamp)
+        device_id = message.get('device_id')
+        for out_time, out_value, out_previous, source in self.__call_correct(message, device_id, time):
+            self.produce_correction(out_value, out_time, previous=out_previous, source=source)
+
+    def produce_correction(self, value, time: datetime.datetime, previous=None, source: typing.Optional[str] = None):
+        """
+        Produces a correction of the output at `time`: the output message replaces the output the operator
+        produced for that time. Called by the library with what correct() returns; an operator may call it
+        itself.
+        :param value: The corrected output, or DELETE to delete the output at `time`.
+        :param time: Time of the output being corrected. A naive datetime is read as UTC.
+        :param previous: The output as it was, or None if unknown.
+        :param source: Where the correction comes from, or None.
+        """
+        if time.tzinfo is None:
+            time = time.replace(tzinfo=datetime.timezone.utc)
+        else:
+            time = time.astimezone(datetime.timezone.utc)
+        correction = dict()
+        if source is not None:
+            correction["source"] = source
+        if previous is not None:
+            correction["previous"] = previous
+        self.__kafka_producer.produce(
+            self.__output_topic,
+            json.dumps({
+                "pipeline_id": self.__pipeline_id,
+                "operator_id": self.__operator_id,
+                "analytics": None if value is DELETE else value,
+                "time": "{}Z".format(time.replace(tzinfo=None).isoformat()),
+                "correction": correction
+            }),
+            self.__operator_id,
+            timestamp=int(time.timestamp() * 1000)
+        )
+
     def __route(self):
         msg_obj = self.__kafka_consumer.poll(timeout=self.__poll_timeout)
         if msg_obj:
@@ -150,6 +276,10 @@ class OperatorBase:
                     timestamp = datetime.datetime.now(datetime.timezone.utc)
                 message = json.loads(msg_obj.value())
                 if not self.__passes_import_filter(msg_obj.topic(), message):
+                    return
+                if is_correction(message):
+                    # Never reaches run() and never the library's own state; only correct() sees it.
+                    self.__route_correction(message, timestamp)
                     return
                 dt_results, results = self.__call_run(message, message.get('device_id'), timestamp)
                 i = 0
@@ -218,6 +348,7 @@ class OperatorBase:
         self.__kafka_consumer = kafka_consumer
         self.__kafka_producer = kafka_producer
         self.__filter_handler = filter_handler
+        self.__previous_filter_handler = self.__build_previous_filter_handler(pipeline_id)
         self.__output_topic = output_topic
         self.__pipeline_id = pipeline_id
         self.__operator_id = operator_id
@@ -239,6 +370,17 @@ class OperatorBase:
             from .config import DeploymentConfig
             import_filter.resolve_import_filters(
                 declared, config, DeploymentConfig(), self._input_topics, self._training_topics)
+
+    def __build_previous_filter_handler(self, pipeline_id: str):
+        if not self._input_topics:
+            return None
+        # Lazy import: operator_lib.util is still being initialised when this module is imported.
+        from . import create_previous_filter_handler
+        try:
+            return create_previous_filter_handler(self._input_topics, pipeline_id, self.selectors)
+        except Exception as ex:
+            logger.warning(f"corrections will carry no previous value: {ex}")
+            return None
 
     def set_topics(self, input_topics: typing.Sequence[InputTopic], training_topics: typing.Sequence[InputTopic] = ()):
         self._input_topics = list(input_topics)
@@ -299,3 +441,20 @@ class OperatorBase:
         :return: Result timestamp and data or None.
         """
         pass
+
+    def correct(self, data: typing.Optional[typing.Dict[str, typing.Any]], selector: str, device_id: str, timestamp: datetime.datetime, correction: Correction) -> typing.Union[None, CorrectionResult, typing.Tuple[typing.Optional[datetime.datetime], typing.Any]]:
+        """
+        Subclasses may override this method. It is called instead of run() for a message that corrects an
+        earlier value; run() never receives one, so state built in run() stays as it was unless this method
+        changes it. The default does nothing.
+        :param data: Dictionary containing the new data, extracted like the data of run(). None if the point is deleted (correction.deletion).
+        :param selector: Name of a selector identifying the extracted data.
+        :param device_id: ID of the device the message originates from.
+        :param timestamp: The time T of the corrected point: the Kafka record time of a device message, `time` of an operator message.
+        :param correction: previous (the data before, in the form of `data`, or None), source and deletion.
+        :return: None to produce nothing. Otherwise the corrected output (a dict, or a list of them), optionally
+            as (time, output), or as CorrectionResult(value, time, previous) to also name the output as it was.
+            DELETE as the output deletes the operator's output at that time. The time is T of the input unless given.
+        """
+        logger.debug(f"ignoring correction of {device_id} at {timestamp.isoformat()}: {self.__class__.__name__} does not override correct()")
+        return None

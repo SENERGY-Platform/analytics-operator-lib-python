@@ -5,12 +5,36 @@ Library for SENERGY analytics operators written in Python. An operator subclasse
 Install a tagged version:
 
 ```toml
-"operator-lib @ git+https://github.com/SENERGY-Platform/analytics-operator-lib-python@v1.11.0"
+"operator-lib @ git+https://github.com/SENERGY-Platform/analytics-operator-lib-python@v1.17.0"
 ```
 
 Requires Python 3.10 or later.
 
 MLflow comes as `mlflow-skinny`, the client: tracking, the model registry and pyfunc models. An environment that also runs the MLflow server or UI, or tracks into a local SQL database, installs `mlflow` itself.
+
+## Corrections
+
+A sender may correct a value it sent earlier. The message carries a `correction` field: `{"previous": {...}, "source": "..."}`, both optional. A device message keeps its `value` (null if the point is deleted); the output of another operator keeps its `analytics` (null if deleted) and its `time` names the point. `run()` never receives such a message and no state the library holds (the history read from Kafka, the ML model) changes because of it. An operator that does not override `correct()` ignores corrections.
+
+```python
+from operator_lib.util import DELETE, CorrectionResult, OperatorBase
+
+class Operator(OperatorBase):
+    def correct(self, data, selector, device_id, timestamp, correction):
+        # data: like run(), None if correction.deletion. timestamp: the time T of the corrected point.
+        # correction.previous: the old data in the form of `data`, or None. correction.source: str or None.
+        if correction.deletion:
+            return DELETE                                   # delete this operator's output at T
+        old = None if correction.previous is None else {"kwh": correction.previous["reading"] * 2}
+        return CorrectionResult({"kwh": data["reading"] * 2}, previous=old)
+        # or: return {"kwh": ...}                    -> correction at T without previous
+        # or: return (some_datetime, {"kwh": ...})   -> correction at another time
+        # or: return None                            -> nothing is sent
+```
+
+The result is sent as `{pipeline_id, operator_id, analytics, time, correction: {source?, previous?}}`. `time` is T of the input unless the operator names another; `analytics` is null for `DELETE`; `source` is taken from the input. The Kafka record time is set to the same time. For a device, T is the Kafka record time; for an operator output it is that message's `time`. An exception in `correct()` is logged and the operator continues.
+
+Corrections are also left out of a history read from Kafka. A history read from Timescale shows what the database holds after the correction.
 
 ## Declaring inputs, outputs and configuration
 

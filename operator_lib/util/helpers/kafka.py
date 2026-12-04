@@ -226,7 +226,13 @@ def __map_kafka_batch(batch, mappings: typing.List):
         result[dest] = [__extract_json_path(payload, source_path) if payload is not None else None for payload in payloads]
 
     frame = pd.DataFrame(result)
-    
+
+    # A correction is not a new point: it replaces or deletes one that this read has, or that a
+    # later training reads from the history, so it never adds a row.
+    is_correction = [isinstance(p, dict) and p.get("correction") is not None for p in payloads]
+    if any(is_correction):
+        frame = frame[[not c for c in is_correction]]
+
     if mapped_columns:
         frame = frame.dropna(subset=mapped_columns, how="all")
     return frame
