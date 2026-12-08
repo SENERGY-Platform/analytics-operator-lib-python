@@ -142,6 +142,8 @@ class OperatorBase:
 
     def __previous_by_filter_id(self, message) -> typing.Dict[str, typing.Any]:
         # The data of a correction's `previous`, read with the same selectors as the data of the new value.
+        # `previous` mirrors the envelope, `{"value": ...}` on a device topic and `{"analytics": ...}` on an
+        # operator topic; a `previous` without that key (also the former form, the bare data) yields nothing.
         previous = dict()
         raw = message["correction"].get("previous") if isinstance(message["correction"], dict) else None
         if raw is None or self.__previous_filter_handler is None:
@@ -239,7 +241,8 @@ class OperatorBase:
         itself.
         :param value: The corrected output, or DELETE to delete the output at `time`.
         :param time: Time of the output being corrected. A naive datetime is read as UTC.
-        :param previous: The output as it was, or None if unknown.
+        :param previous: The output as it was, or None if unknown. Sent as `{"analytics": previous}`,
+            mirroring the envelope.
         :param source: Where the correction comes from, or None.
         """
         if time.tzinfo is None:
@@ -250,7 +253,7 @@ class OperatorBase:
         if source is not None:
             correction["source"] = source
         if previous is not None:
-            correction["previous"] = previous
+            correction["previous"] = {"analytics": previous}
         self.__kafka_producer.produce(
             self.__output_topic,
             json.dumps({

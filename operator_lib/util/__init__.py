@@ -152,17 +152,21 @@ def create_filter_handler(input_topics, pipeline_id, selectors):
     return filter_handler
 
 
-def previous_path(source: str):
+def previous_path(source: str, operator_topic: bool = False):
     """
     The path of a value inside a correction's `previous`, given the path of the same value in a normal
-    message: `value.x` of a device message and `analytics.x` of an operator message both become
-    `correction.previous.x`. None for a path that is neither.
+    message. None for a path that does not lead into the message's value.
+
+    `previous` mirrors the envelope: on a device topic it is `{"value": <previous value>}`, on an operator
+    topic `{"analytics": <previous analytics>}`. `value.x` of a device message becomes
+    `correction.previous.value.x`, `analytics.x` of an operator message `correction.previous.analytics.x`.
     """
-    for root in ("value", "analytics"):
-        if source == root:
-            return "correction.previous"
-        if source.startswith(root + "."):
-            return "correction.previous" + source[len(root):]
+    root = "analytics" if operator_topic else "value"
+    previous_root = "correction.previous." + root
+    if source == root:
+        return previous_root
+    if source.startswith(root + "."):
+        return previous_root + source[len(root):]
     return None
 
 
@@ -171,6 +175,8 @@ def create_previous_filter_handler(input_topics, pipeline_id, selectors):
     Like create_filter_handler, but every filter reads from the `previous` of a correction. A filter has
     the id of its counterpart in the normal handler, so a result of one is matched to a result of the
     other by the filter id. A filter whose paths do not all lead into a message's value gets none.
+    The previous of a correction mirrors the envelope, `{"value": ...}` on a device topic and
+    `{"analytics": ...}` on an operator topic, see previous_path.
     """
     handler = mf_lib.FilterHandler()
     for input_topic_tmp in input_topics:
@@ -180,7 +186,7 @@ def create_previous_filter_handler(input_topics, pipeline_id, selectors):
             msg_filter = gen_filter(input_topic=input_topic, selectors=selectors, pipeline_id=pipeline_id)
             mappings = {}
             for key, source in msg_filter["mappings"].items():
-                path = previous_path(source)
+                path = previous_path(source, operator_topic=input_topic.filterType == "OperatorId")
                 if path is None:
                     mappings = None
                     break

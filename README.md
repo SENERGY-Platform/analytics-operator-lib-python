@@ -14,7 +14,14 @@ MLflow comes as `mlflow-skinny`, the client: tracking, the model registry and py
 
 ## Corrections
 
-A sender may correct a value it sent earlier. The message carries a `correction` field: `{"previous": {...}, "source": "..."}`, both optional. A device message keeps its `value` (null if the point is deleted); the output of another operator keeps its `analytics` (null if deleted) and its `time` names the point. `run()` never receives such a message and no state the library holds (the history read from Kafka, the ML model) changes because of it. An operator that does not override `correct()` ignores corrections.
+A sender may correct a value it sent earlier. The message carries a `correction` field: `{"previous": {...}, "source": "..."}`, both optional. `previous` mirrors the envelope: an object with the single key the message keeps its data under, `value` on a device topic and `analytics` on an operator topic, holding the previous data in the form of that member. Without `previous`, with `previous: null` or without that key in it, no previous is known; the former form, where `previous` was the data itself, is not read any more:
+
+```json
+{"value": {"reading": {"value": 12350.0, "unit": "kWh"}},
+ "correction": {"previous": {"value": {"reading": {"value": 12345.6, "unit": "kWh"}}}, "source": "meter-extractor/jobs/1"}}
+```
+
+On an operator topic: `{"analytics": {"result": 7}, "time": "...", "correction": {"previous": {"analytics": {"result": 3}}}}`. A correction the operator produces carries its `previous` in this form as well. A device message keeps its `value` (null if the point is deleted); the output of another operator keeps its `analytics` (null if deleted) and its `time` names the point. `run()` never receives such a message and no state the library holds (the history read from Kafka, the ML model) changes because of it. An operator that does not override `correct()` ignores corrections.
 
 ```python
 from operator_lib.util import DELETE, CorrectionResult, OperatorBase

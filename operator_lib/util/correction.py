@@ -49,7 +49,9 @@ class Correction:
 
     :param previous: The value the corrected point had before, read with the same selectors as `data`
         and in the same form. None if the sender did not name it, or if it could not be read with the
-        selector's mappings.
+        selector's mappings. The message's `correction.previous` mirrors the envelope: `{"value": <previous
+        value>}` on a device topic, `{"analytics": <previous analytics>}` on an operator topic; without that
+        key there is no previous.
     :param source: Where the correction comes from, e.g. "meter-extractor/jobs/<id>". None if not named.
     :param deletion: True if the point is deleted and nothing replaces it. `data` is then None.
     """
