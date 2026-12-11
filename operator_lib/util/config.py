@@ -33,6 +33,8 @@ import simple_struct
 class DeploymentConfig(sevm.Config):
     pipeline_id = None
     operator_id = None
+    # The owner of the pipeline, set by the flow engine. Scopes a model kept under 'model_key'.
+    user_id = None
     config = None
     consumer_auto_offset_reset_config = None
     output = None

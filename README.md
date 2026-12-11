@@ -12,6 +12,10 @@ Requires Python 3.10 or later.
 
 MLflow comes as `mlflow-skinny`, the client: tracking, the model registry and pyfunc models. An environment that also runs the MLflow server or UI, or tracks into a local SQL database, installs `mlflow` itself.
 
+## Where an `MLOperator` keeps its model
+
+The model is registered in MLflow as `pipeline-<pipeline id>_operator-<operator id>`, so a pipeline that is created again starts without one. A smart service instance creates its pipelines again on every parameter change. With the config value `model_key` the name is `user-<owner>_instance-<smart service instance>_key-<model_key>_operator-<operator id>` instead, and the new pipeline loads the model of the old one. The owner is `USER_ID` of the flow engine, the instance `automation_instance_id` of the baggage; a pipeline of no instance leaves that part out, and without `USER_ID` the key is ignored. Two pipelines of one instance that run the same operator need different keys. An operator that changes its model class has to load the models registered before.
+
 ## Corrections
 
 A sender may correct a value it sent earlier. The message carries a `correction` field: `{"previous": {...}, "source": "..."}`, both optional. `previous` mirrors the envelope: an object with the single key the message keeps its data under, `value` on a device topic and `analytics` on an operator topic, holding the previous data in the form of that member. Without `previous`, with `previous: null` or without that key in it, no previous is known; the former form, where `previous` was the data itself, is not read any more:

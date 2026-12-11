@@ -34,6 +34,10 @@ class Selector(simple_struct.Structure):
 class Config(simple_struct.Structure):
     logger_level = "warning"
     mlflow_url = "http://mlflow-svc.mlflow.svc.cluster.local:5000"
+    # Empty: the model belongs to the pipeline and starts over with a new one. Set: it is kept
+    # under the owner, the smart service instance that deployed the pipeline and this key, so a
+    # pipeline that is created again, as on every parameter change of the instance, loads it.
+    model_key = ""
     ray_url = "ray://cluster-kuberay-head-svc.ray.svc.cluster.local:10001"
     # No default. This is a database credential reaching every series in the
     # instance, and a compiled-in one is how every operator got there without

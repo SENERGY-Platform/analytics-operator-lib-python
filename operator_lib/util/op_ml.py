@@ -14,15 +14,17 @@
    limitations under the License.
 """
 
-__all__ = ("MLOperator",)
+__all__ = ("MLOperator", "model_name")
 
 from .helpers.mlflow_logger import TrainMlflowLogger
 
 from .op_base import OperatorBase
 from operator_lib.util.logger import logger
-from operator_lib.util.config import MissingConfigValueError
+from operator_lib.util.config import DeploymentConfig, MissingConfigValueError
+from operator_lib.util.baggage import parse_baggage
 from . import clock
 
+import re
 import typing
 import datetime
 import typing
@@ -47,12 +49,40 @@ def _runtime_env():
     return {"env_vars": {"MLFLOW_DISABLE_TELEMETRY": os.environ.get("MLFLOW_DISABLE_TELEMETRY", "true")}}
 
 
+# The automation-engine names the smart service instance that deployed a pipeline in its baggage.
+BAGGAGE_INSTANCE_ID = "automation_instance_id"
+
+
+def _name_part(value) -> str:
+    return re.sub(r"[^A-Za-z0-9_-]", "_", str(value))
+
+
+def model_name(pipeline_id, operator_id, model_key=None, user_id=None, baggage=None) -> str:
+    """
+    The name of the registered model and of its experiment in MLflow.
+
+    Without 'model_key', or without the owner the flow engine names in USER_ID, the model belongs
+    to the pipeline. With both it is kept under the owner, the smart service instance of the
+    baggage if there is one, the key and the operator. The owner comes from the flow engine and
+    not from the configuration, so no configuration reaches the model of another user.
+    """
+    key = "" if model_key is None else str(model_key).strip()
+    if not key or not user_id:
+        return f"pipeline-{pipeline_id}_operator-{operator_id}"
+    instance = (baggage or {}).get(BAGGAGE_INSTANCE_ID)
+    scope = f"_instance-{_name_part(instance)}" if instance else ""
+    return f"user-{_name_part(user_id)}{scope}_key-{_name_part(key)}_operator-{operator_id}"
+
+
 class MLOperator(OperatorBase):
     def init(self, *args, **kwargs):
         super().init(*args, **kwargs)
         ray.shutdown()
         mlflow.set_tracking_uri(self.config.mlflow_url)
-        self.model_id = f"pipeline-{self.get_pipeline_id()}_operator-{self.get_operator_id()}"
+        deployment = DeploymentConfig()
+        self.model_id = model_name(self.get_pipeline_id(), self.get_operator_id(),
+                                   getattr(self.config, "model_key", None), deployment.user_id,
+                                   parse_baggage(deployment.baggage))
         mlflow.set_experiment(self.model_id)
         # No run is open until a training or __update_model starts one; a
         # loaded model skips the training, so run() can reach __update_model first.
