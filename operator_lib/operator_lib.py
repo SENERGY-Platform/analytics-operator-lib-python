@@ -29,12 +29,12 @@ class OperatorLib:
         git_info_file="git_commit",
         result_error_handler=None
     ):
-        util.print_init(name=name, git_info_file=git_info_file)
         dep_config = util.DeploymentConfig()
         self.__dep_config = dep_config
         config_json = util.load_operator_config_json(dep_config)
         opr_config = util.OperatorConfig(config_json)
         util.init_logger(opr_config.config.logger_level, name, util.parse_baggage(dep_config.baggage))
+        util.print_init(name=name, git_info_file=git_info_file)
         util.logger.debug(f"deployment config: {util.redact_config(dep_config)}")
         util.logger.debug(f"operator config: {util.redact_config(opr_config)}")
         filter_handler = util.create_filter_handler(opr_config.inputTopics, dep_config.pipeline_id, operator.selectors)

@@ -27,8 +27,6 @@ from .op_ml import *
 from .init_phase import *
 from .timestamps import *
 from .start_time import *
-import math
-
 import typing
 import hashlib
 
@@ -36,25 +34,19 @@ import mf_lib
 from copy import deepcopy
 
 def print_init(name, git_info_file):
-    lines = list()
-    l_len = len(name)
+    """
+    The start line of the operator: its name and the 'key=value' lines of
+    git_info_file (commit, date, ...) as fields of one record, written whatever
+    the log level.
+    """
+    fields = dict()
     if git_info_file is not None and os.path.isfile(git_info_file):
         with open(git_info_file, "r") as file:
             for line in file:
-                key, value = line.strip().split("=")
-                line = f"{key}: {value}"
-                lines.append(line)
-                if len(line) > l_len:
-                    l_len = len(line)
-    if len(name) < l_len:
-        l_len = math.ceil((l_len - len(name) - 2) / 2)
-        print("*" * l_len + f" {name} " + "*" * l_len)
-        l_len = 2 * l_len + len(name) + 2
-    else:
-        print(name)
-    for line in lines:
-        print(line)
-    print("*" * l_len)
+                key, sep, value = line.strip().partition("=")
+                if sep:
+                    fields[key] = value
+    log_always(f"starting {name}", **fields)
 
 def gen_identifiers(name: str, f_type: str, f_value: str, pipeline_id: str):
     if f_type == "DeviceId":
@@ -147,7 +139,7 @@ def create_filter_handler(input_topics, pipeline_id, selectors):
             input_topic.filterValue = filter_value
             msg_filter = gen_filter(input_topic=input_topic, selectors=selectors, pipeline_id=pipeline_id)
             filter_handler.add_filter(msg_filter)
-            print(f"added filter: {msg_filter} for filterValue: {input_topic.filterValue}")
+            logger.info(f"added filter: {msg_filter} for filterValue: {input_topic.filterValue}")
     
     return filter_handler
 

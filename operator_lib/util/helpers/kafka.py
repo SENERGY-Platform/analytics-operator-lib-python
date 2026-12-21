@@ -4,6 +4,7 @@ import uuid
 import confluent_kafka
 import datetime
 from operator_lib.util.model import InputTopic
+from operator_lib.util.logger import logger
 import time
 import typing
 from ray.data.expressions import col, udf, DataType
@@ -181,7 +182,7 @@ def __get_kafka_dataset(bootstrap: str, input_topic: InputTopic, pipeline_id: st
             msg = ds.take(1)
             if len(msg) == 0:
                 sleep_for = min(duration.total_seconds(), 15 * 60)
-                print(f"No messages found in Kafka, sleeping for {sleep_for} before retrying...")
+                logger.info(f"No messages found in Kafka, sleeping for {sleep_for} before retrying...")
                 time.sleep(sleep_for)
                 continue
             msg_timestamp = datetime.datetime.fromtimestamp(
@@ -214,7 +215,7 @@ def __map_kafka_batch(batch, mappings: typing.List):
             payload = json.loads(v)
             payloads.append(payload)
         except (json.JSONDecodeError, UnicodeDecodeError) as e:
-            print(f"Error parsing JSON from Kafka value: {e}, raw value: {v}")
+            logger.warning(f"Error parsing JSON from Kafka value: {e}, raw value: {v}")
             payloads.append(None)
     
     mapped_columns = []
